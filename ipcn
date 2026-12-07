@@ -537,52 +537,51 @@ print_ip_list() {
   done
 }
 
-print_result_rows() {
-  # $1 = array name of result objs (success rows only)
-  # $2 = 1 when this is the first block of the target (prints domain)
-  # Rows are grouped by signature; IP lines merge, repeated field values
-  # from the previous block are omitted.
-  local -a objs=("${!1}")
-  local first_in_target="$2"
-  local n=${#objs[@]}
-  local i=0 j sig key
-  local prev_obj=""
+# Streaming state for the current target (reset before each target).
+ROW_PREV_OBJ=""
+ROW_PREV_SIG=""
+ROW_FIRST=1
 
-  while [[ $i -lt $n ]]; do
-    sig="$(result_signature "${objs[$i]}")"
-    j=$((i + 1))
-    while [[ $j -lt $n ]]; do
-      [[ "$(result_signature "${objs[$j]}")" == "$sig" ]] || break
-      j=$((j + 1))
-    done
+stream_text_row() {
+  # $1 = one filtered result obj. Prints one block immediately; rows with
+  # the same signature as the previous block render as a single indented
+  # IP continuation line, unchanged fields are omitted (dedupe).
+  local obj="$1"
+  local sig key ip cur old
 
-    for key in $FIELD_ORDER; do
-      # domain only in the first block, input only in the last block
-      if [[ "$key" == "domain" && "$first_in_target" -ne 1 ]]; then
-        continue
-      fi
-      if [[ "$key" == "input" && $j -ne $n ]]; then
-        continue
-      fi
-      if [[ "$key" == "ip" ]]; then
-        print_ip_list objs[@] "$i" "$j"
-        continue
-      fi
+  sig="$(result_signature "$obj")"
 
-      # Dedupe: skip when same value as the previous block of this target
-      if [[ -n "$prev_obj" && " $DEDUPE_KEYS " == *" $key "* ]]; then
-        cur="$(echo "${objs[$i]}" | jq -r --arg k "$key" '(.[$k] // "") | tostring')"
-        old="$(echo "$prev_obj" | jq -r --arg k "$key" '(.[$k] // "") | tostring')"
-        [[ "$cur" == "$old" ]] && continue
-      fi
+  if [[ -n "$ROW_PREV_OBJ" && "$sig" == "$ROW_PREV_SIG" ]]; then
+    ip="$(echo "$obj" | jq -r '.ip // empty')"
+    if field_selected "ip" && [[ -n "$ip" ]]; then
+      printf '%s%s%s%s\n' "$IP_CONT_PAD" "$C_CYAN" "$ip" "$C_RESET"
+    fi
+    ROW_PREV_OBJ="$obj"
+    return 0
+  fi
 
-      print_field_value "$key" "${objs[$i]}"
-    done
-
-    prev_obj="${objs[$i]}"
-    i=$j
-    first_in_target=0
+  for key in $FIELD_ORDER; do
+    if [[ "$key" == "domain" && "$ROW_FIRST" -eq 0 ]]; then
+      continue
+    fi
+    if [[ "$key" == "input" ]]; then
+      continue
+    fi
+    if [[ "$key" == "ip" ]]; then
+      print_field_value "ip" "$obj"
+      continue
+    fi
+    if [[ -n "$ROW_PREV_OBJ" && " $DEDUPE_KEYS " == *" $key "* ]]; then
+      cur="$(echo "$obj" | jq -r --arg k "$key" '(.[$k] // "") | tostring')"
+      old="$(echo "$ROW_PREV_OBJ" | jq -r --arg k "$key" '(.[$k] // "") | tostring')"
+      [[ "$cur" == "$old" ]] && continue
+    fi
+    print_field_value "$key" "$obj"
   done
+
+  ROW_PREV_OBJ="$obj"
+  ROW_PREV_SIG="$sig"
+  ROW_FIRST=0
 }
 
 print_self_text_result() {
@@ -627,8 +626,10 @@ print_self_text_result() {
 
   if [[ -n "$public_obj" && "$(echo "$public_obj" | jq -r 'has("error")')" != "true" ]]; then
     echo
-    declare -a public_objs=("$public_obj")
-    print_result_rows public_objs[@] 1
+    ROW_PREV_OBJ=""
+    ROW_PREV_SIG=""
+    ROW_FIRST=1
+    stream_text_row "$public_obj"
   fi
 }
 
@@ -869,8 +870,14 @@ fi
 
 for target in "${TARGETS[@]}"; do
   declare -a ips=()
-  declare -a target_objs=()
   domain=""
+
+  # streaming state: reset per target
+  ROW_PREV_OBJ=""
+  ROW_PREV_SIG=""
+  ROW_FIRST=1
+  ROW_LAST_OBJ=""
+  target_printed=0
 
   if is_ip "$target"; then
     # Respect family selector for direct IP input.
@@ -933,18 +940,21 @@ for target in "${TARGETS[@]}"; do
         printf '%s%s: %s%s\n' "$C_RED" "$target" "$(echo "$obj" | jq -r '.error')" "$C_RESET" >&2
         failures=$((failures + 1))
       else
-        target_objs+=("$(apply_fields_json "$obj")")
+        # Stream: print each result right after its query completes.
+        if [[ "$target_printed" -eq 0 && "$printed" -eq 1 ]]; then
+          echo
+        fi
+        filtered="$(apply_fields_json "$obj")"
+        stream_text_row "$filtered"
+        ROW_LAST_OBJ="$filtered"
+        target_printed=1
+        printed=1
       fi
     fi
   done
 
-  if [[ "$OUTPUT_JSON" -eq 0 && ${#target_objs[@]} -gt 0 ]]; then
-    # Blank line only between different targets.
-    if [[ "$printed" -eq 1 ]]; then
-      echo
-    fi
-    print_result_rows target_objs[@] 1
-    printed=1
+  if [[ "$OUTPUT_JSON" -eq 0 && "$target_printed" -eq 1 ]]; then
+    print_field_value "input" "$ROW_LAST_OBJ"
   fi
 done
 
