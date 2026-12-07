@@ -722,6 +722,12 @@ if [[ "$SELF_QUERY" -eq 1 ]]; then
   public_obj=""
   if [[ -n "$public_ip" ]]; then
     public_obj="$(query_one_ip_json "self" "" "$public_ip" | jq 'del(.input)')"
+  else
+    if [[ "$OUTPUT_LANG" == "en" ]]; then
+      echo "Warning: failed to detect public IP" >&2
+    else
+      echo "警告：公网 IP 获取失败" >&2
+    fi
   fi
 
   if [[ "$OUTPUT_JSON" -eq 1 ]]; then
@@ -803,7 +809,8 @@ for target in "${TARGETS[@]}"; do
       JSON_ROWS+=("$out_obj")
     else
       if [[ "$has_error" == "true" ]]; then
-        echo "$(echo "$obj" | jq -r '.error')" >&2
+        # Prefix with the target so failures are identifiable in batch mode.
+        echo "${target}: $(echo "$obj" | jq -r '.error')" >&2
       else
         # Blank line only between different targets; rows of the same
         # domain stay grouped and skip repeated domain/input labels.
