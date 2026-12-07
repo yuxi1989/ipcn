@@ -70,6 +70,7 @@ Output:
   -l, --lang LANG            output language: zh or en (default: auto-detect)
   -F, --fields LIST          show only listed fields, e.g. ip,country,asn
   -j, --json                 output as a JSON array
+  --no-color                 disable colored output (auto off when piped)
 
 Network:
   -t, --timeout SEC          request timeout in seconds (default: 10)
@@ -458,35 +459,129 @@ query_one_ip_json() {
     }'
 }
 
-print_text_result() {
-  local obj="$1"
-  local key val label
-  local order="domain ip country region city is_cn isp org as_text asn bgp_prefix bgp_cc input"
+FIELD_ORDER="domain ip country region city is_cn isp org as_text asn bgp_prefix bgp_cc input"
 
-  for key in $order; do
-    # Repeat rows for the same domain skip the domain/input header keys.
-    if [[ "${SKIP_HEADER_KEYS:-0}" -eq 1 && ( "$key" == "domain" || "$key" == "input" ) ]]; then
-      continue
+# Fields eligible for cross-block deduplication (identical values in
+# consecutive blocks of the same target are not printed again).
+DEDUPE_KEYS="country region city is_cn isp org as_text asn bgp_prefix bgp_cc"
+
+result_signature() {
+  # Grouping signature: concatenation of the geo/AS fields that would be
+  # printed. Blocks with identical signatures share one field listing.
+  local keys="" k
+  for k in $DEDUPE_KEYS; do
+    if field_selected "$k"; then
+      keys="$keys$k "
     fi
-    field_selected "$key" || continue
-    val="$(echo "$obj" | jq -r --arg k "$key" '.[$k] // empty')"
-    [[ -z "$val" || "$val" == "null" ]] && continue
-    [[ "$key" == "domain" && -z "$val" ]] && continue
+  done
+  echo "$1" | jq -r --arg keys "$keys" '
+    ($keys | split(" ") | map(select(length > 0))) as $ks
+    | if ($ks | length) == 0 then ""
+      else [$ks[] as $k | ((.[$k] // "") | tostring)] | join("|")
+      end'
+}
 
-    if [[ "$key" == "is_cn" ]]; then
+print_field_value() {
+  # $1 = key, $2 = obj. Prints one labelled field with colors.
+  local key="$1" obj="$2"
+  local val label color_val=""
+
+  field_selected "$key" || return 0
+  val="$(echo "$obj" | jq -r --arg k "$key" '.[$k] // empty')"
+  [[ -z "$val" || "$val" == "null" ]] && return 0
+  [[ "$key" == "domain" && -z "$val" ]] && return 0
+
+  case "$key" in
+    domain) color_val="$C_BOLD" ;;
+    is_cn)
       if [[ "$val" == "true" ]]; then
         val="$TXT_YES"
+        color_val="$C_GREEN"
       else
         val="$TXT_NO"
+        color_val="$C_YELLOW"
       fi
-    fi
-
-    if [[ "$key" == "asn" ]]; then
+      ;;
+    asn)
       val="AS$val"
-    fi
+      color_val="$C_MAGENTA"
+      ;;
+    bgp_prefix|bgp_cc) color_val="$C_MAGENTA" ;;
+  esac
 
-    label="$(field_label "$key")"
-    printf '%s: %s\n' "$label" "$val"
+  label="$(field_label "$key")"
+  if [[ -n "$color_val" ]]; then
+    printf '%s%s:%s %s%s%s\n' "$C_DIM" "$label" "$C_RESET" "$color_val" "$val" "$C_RESET"
+  else
+    printf '%s%s:%s %s\n' "$C_DIM" "$label" "$C_RESET" "$val"
+  fi
+}
+
+print_ip_list() {
+  # $1 = array name of objs, $2/$3 = start/end index (end exclusive).
+  # Prints "IP      : <first>" plus continuation lines for the rest.
+  local -a objs=("${!1}")
+  local start="$2" end="$3"
+  field_selected "ip" || return 0
+
+  local label idx ip
+  label="$(field_label "ip")"
+  for (( idx = start; idx < end; idx++ )); do
+    ip="$(echo "${objs[$idx]}" | jq -r '.ip // empty')"
+    [[ -z "$ip" ]] && continue
+    if [[ "$idx" -eq "$start" ]]; then
+      printf '%s%s:%s %s%s%s\n' "$C_DIM" "$label" "$C_RESET" "$C_CYAN" "$ip" "$C_RESET"
+    else
+      printf '%s%s%s%s\n' "$IP_CONT_PAD" "$C_CYAN" "$ip" "$C_RESET"
+    fi
+  done
+}
+
+print_result_rows() {
+  # $1 = array name of result objs (success rows only)
+  # $2 = 1 when this is the first block of the target (prints domain)
+  # Rows are grouped by signature; IP lines merge, repeated field values
+  # from the previous block are omitted.
+  local -a objs=("${!1}")
+  local first_in_target="$2"
+  local n=${#objs[@]}
+  local i=0 j sig key
+  local prev_obj=""
+
+  while [[ $i -lt $n ]]; do
+    sig="$(result_signature "${objs[$i]}")"
+    j=$((i + 1))
+    while [[ $j -lt $n ]]; do
+      [[ "$(result_signature "${objs[$j]}")" == "$sig" ]] || break
+      j=$((j + 1))
+    done
+
+    for key in $FIELD_ORDER; do
+      # domain only in the first block, input only in the last block
+      if [[ "$key" == "domain" && "$first_in_target" -ne 1 ]]; then
+        continue
+      fi
+      if [[ "$key" == "input" && $j -ne $n ]]; then
+        continue
+      fi
+      if [[ "$key" == "ip" ]]; then
+        print_ip_list objs[@] "$i" "$j"
+        continue
+      fi
+
+      # Dedupe: skip when same value as the previous block of this target
+      if [[ -n "$prev_obj" && " $DEDUPE_KEYS " == *" $key "* ]]; then
+        cur="$(echo "${objs[$i]}" | jq -r --arg k "$key" '(.[$k] // "") | tostring')"
+        old="$(echo "$prev_obj" | jq -r --arg k "$key" '(.[$k] // "") | tostring')"
+        [[ "$cur" == "$old" ]] && continue
+      fi
+
+      print_field_value "$key" "${objs[$i]}"
+    done
+
+    prev_obj="${objs[$i]}"
+    i=$j
+    first_in_target=0
   done
 }
 
@@ -502,37 +597,38 @@ print_self_text_result() {
     label_interface="Interface   "
     label_local_ip="Local IP    "
     label_public_ip="Public IP   "
-    pad="            "
+    pad="              "
   else
     label_interface="本地接口"
     label_local_ip="本地IP   "
     label_public_ip="公网IP   "
-    pad="        "
+    pad="          "
   fi
 
   if [[ -n "$iface" ]]; then
-    printf '%s: %s\n' "$label_interface" "$iface"
+    printf '%s%s:%s %s\n' "$C_DIM" "$label_interface" "$C_RESET" "$iface"
   fi
 
   if [[ ${#local_ips[@]} -gt 0 ]]; then
     local idx=0
     for ip in "${local_ips[@]}"; do
       if [[ "$idx" -eq 0 ]]; then
-        printf '%s: %s\n' "$label_local_ip" "$ip"
+        printf '%s%s:%s %s%s%s\n' "$C_DIM" "$label_local_ip" "$C_RESET" "$C_CYAN" "$ip" "$C_RESET"
       else
-        printf '%s  %s\n' "$pad" "$ip"
+        printf '%s%s%s%s\n' "$pad" "$C_CYAN" "$ip" "$C_RESET"
       fi
       idx=$((idx + 1))
     done
   fi
 
   if [[ -n "$public_ip" ]]; then
-    printf '%s: %s\n' "$label_public_ip" "$public_ip"
+    printf '%s%s:%s %s%s%s\n' "$C_DIM" "$label_public_ip" "$C_RESET" "$C_CYAN" "$public_ip" "$C_RESET"
   fi
 
   if [[ -n "$public_obj" && "$(echo "$public_obj" | jq -r 'has("error")')" != "true" ]]; then
     echo
-    print_text_result "$public_obj"
+    declare -a public_objs=("$public_obj")
+    print_result_rows public_objs[@] 1
   fi
 }
 
@@ -547,6 +643,7 @@ OUTPUT_LANG=""
 API_LANG="zh-CN"
 FIELDS_RAW=""
 FIELDS_CANON=""
+NO_COLOR_OPT=0
 ERR_API_UNREACHABLE="无法请求 ip-api"
 ERR_UNKNOWN="未知错误"
 ERR_RESOLVE_FAILED="域名解析失败"
@@ -600,6 +697,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     -j|--json)
       OUTPUT_JSON=1
+      shift
+      ;;
+    --no-color)
+      NO_COLOR_OPT=1
       shift
       ;;
     -a|--all-ips)
@@ -678,6 +779,24 @@ case "$OUTPUT_LANG" in
     ;;
 esac
 
+# Colored output: enabled for interactive TTYs only; off when piped, in
+# JSON mode, or when NO_COLOR / --no-color is set.
+IP_CONT_PAD="          "
+C_RESET="" C_DIM="" C_BOLD="" C_CYAN="" C_GREEN="" C_YELLOW="" C_RED="" C_MAGENTA=""
+if [[ "$OUTPUT_JSON" -eq 0 && "$NO_COLOR_OPT" -eq 0 && -z "${NO_COLOR:-}" && -t 1 ]]; then
+  if [[ "$OUTPUT_LANG" == "en" ]]; then
+    IP_CONT_PAD="              "
+  fi
+  C_RESET=$'\033[0m'
+  C_DIM=$'\033[2m'
+  C_BOLD=$'\033[1m'
+  C_CYAN=$'\033[36m'
+  C_GREEN=$'\033[32m'
+  C_YELLOW=$'\033[33m'
+  C_RED=$'\033[31m'
+  C_MAGENTA=$'\033[35m'
+fi
+
 if [[ -n "$FIELDS_RAW" ]]; then
   FIELDS_CANON="$(normalize_fields "$FIELDS_RAW")"
 fi
@@ -750,8 +869,8 @@ fi
 
 for target in "${TARGETS[@]}"; do
   declare -a ips=()
+  declare -a target_objs=()
   domain=""
-  target_printed=0
 
   if is_ip "$target"; then
     # Respect family selector for direct IP input.
@@ -760,7 +879,7 @@ for target in "${TARGETS[@]}"; do
       if [[ "$OUTPUT_JSON" -eq 1 ]]; then
         JSON_ROWS+=("$(jq -cn --arg input "$target" --arg error "$err" '{input:$input,error:$error}')")
       else
-        echo "$err" >&2
+        printf '%s%s%s\n' "$C_RED" "$err" "$C_RESET" >&2
       fi
       failures=$((failures + 1))
       continue
@@ -770,7 +889,7 @@ for target in "${TARGETS[@]}"; do
       if [[ "$OUTPUT_JSON" -eq 1 ]]; then
         JSON_ROWS+=("$(jq -cn --arg input "$target" --arg error "$err" '{input:$input,error:$error}')")
       else
-        echo "$err" >&2
+        printf '%s%s%s\n' "$C_RED" "$err" "$C_RESET" >&2
       fi
       failures=$((failures + 1))
       continue
@@ -787,7 +906,7 @@ for target in "${TARGETS[@]}"; do
       if [[ "$OUTPUT_JSON" -eq 1 ]]; then
         JSON_ROWS+=("$(jq -cn --arg input "$target" --arg domain "$domain" --arg error "$err" '{input:$input,domain:$domain,error:$error}')")
       else
-        echo "$err" >&2
+        printf '%s%s%s\n' "$C_RED" "$err" "$C_RESET" >&2
       fi
       failures=$((failures + 1))
       continue
@@ -798,35 +917,35 @@ for target in "${TARGETS[@]}"; do
     obj="$(query_one_ip_json "$target" "$domain" "$ip")"
     has_error="$(echo "$obj" | jq -r 'has("error")')"
 
-    # Keep error rows intact so --fields cannot strip the error reason.
-    if [[ "$has_error" == "true" ]]; then
-      out_obj="$obj"
-    else
-      out_obj="$(apply_fields_json "$obj")"
-    fi
-
     if [[ "$OUTPUT_JSON" -eq 1 ]]; then
-      JSON_ROWS+=("$out_obj")
+      # Keep error rows intact so --fields cannot strip the error reason.
+      if [[ "$has_error" == "true" ]]; then
+        JSON_ROWS+=("$obj")
+      else
+        JSON_ROWS+=("$(apply_fields_json "$obj")")
+      fi
+      if [[ "$has_error" == "true" ]]; then
+        failures=$((failures + 1))
+      fi
     else
       if [[ "$has_error" == "true" ]]; then
         # Prefix with the target so failures are identifiable in batch mode.
-        echo "${target}: $(echo "$obj" | jq -r '.error')" >&2
+        printf '%s%s: %s%s\n' "$C_RED" "$target" "$(echo "$obj" | jq -r '.error')" "$C_RESET" >&2
+        failures=$((failures + 1))
       else
-        # Blank line only between different targets; rows of the same
-        # domain stay grouped and skip repeated domain/input labels.
-        if [[ "$target_printed" -eq 0 && "$printed" -eq 1 ]]; then
-          echo
-        fi
-        SKIP_HEADER_KEYS="$target_printed" print_text_result "$out_obj"
-        printed=1
-        target_printed=1
+        target_objs+=("$(apply_fields_json "$obj")")
       fi
     fi
-
-    if [[ "$has_error" == "true" ]]; then
-      failures=$((failures + 1))
-    fi
   done
+
+  if [[ "$OUTPUT_JSON" -eq 0 && ${#target_objs[@]} -gt 0 ]]; then
+    # Blank line only between different targets.
+    if [[ "$printed" -eq 1 ]]; then
+      echo
+    fi
+    print_result_rows target_objs[@] 1
+    printed=1
+  fi
 done
 
 if [[ "$OUTPUT_JSON" -eq 1 ]]; then

@@ -24,15 +24,16 @@ Related project: [homebrew-ipcn](https://github.com/yuxi1989/homebrew-ipcn)
 - `-v, --version`: show version
 - `-h, --help`: show help
 - no argument: query current local LAN IPs and current public IP
-- `--lang <zh|en>`: output language (default: auto-detect from system locale)
-- `--timeout <sec>`: request timeout seconds (default `10`)
-- `--retries <n>`: retry count for API requests (default `1`)
-- `--fields <list>`: comma-separated output fields, e.g. `ip,country,asn`
-- `--json`: output JSON array
+- `-l, --lang <zh|en>`: output language (default: auto-detect from system locale)
+- `-t, --timeout <sec>`: request timeout seconds (default `10`)
+- `-r, --retries <n>`: retry count for API requests (default `1`)
+- `-F, --fields <list>`: comma-separated output fields, e.g. `ip,country,asn`
+- `-j, --json`: output JSON array
+- `--no-color`: disable colored output (colors turn off automatically when piped)
 - `-f, --file <path>`: read query targets from file
-- `--all-ips`: for domain, query all resolved A/AAAA records
-- `--ipv4`: resolve/query IPv4 only
-- `--ipv6`: resolve/query IPv6 only
+- `-a, --all-ips`: for domain, query all resolved A/AAAA records
+- `-4, --ipv4`: resolve/query IPv4 only
+- `-6, --ipv6`: resolve/query IPv6 only
 
 ## Requirements
 
