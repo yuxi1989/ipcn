@@ -62,6 +62,7 @@ Usage:
 
 Query:
   -a, --all-ips              query all resolved A/AAAA records of a domain (table output)
+  -T, --table                force table output for any query
   -4, --ipv4                 resolve/query IPv4 only
   -6, --ipv6                 resolve/query IPv6 only
   -f, --file FILE            read targets from FILE, one per line
@@ -70,6 +71,7 @@ Output:
   -l, --lang LANG            output language: zh or en (default: auto-detect)
   -F, --fields LIST          show only listed fields, e.g. ip,country,asn
   -j, --json                 output as a JSON array
+  -c, --csv                  output as CSV (UTF-8, header row, --fields respected)
   --no-color                 disable colored output (auto off when piped)
 
 Network:
@@ -85,6 +87,8 @@ Examples:
   ipcn 8.8.8.8 example.com         multiple targets
   ipcn --all-ips example.com       every A/AAAA record
   ipcn --ipv6 --json example.com   IPv6 only, JSON output
+  ipcn --table --fields ip,asn 8.8.8.8 1.1.1.1
+  ipcn --csv example.com           CSV with header row
   ipcn -f targets.txt              targets from a file
   ipcn --lang en --fields ip,country,asn 8.8.8.8
 
@@ -227,6 +231,10 @@ field_label() {
       country) echo "Country     " ;;
       region) echo "Region      " ;;
       city) echo "City        " ;;
+      timezone) echo "Timezone    " ;;
+      lat) echo "Lat         " ;;
+      lon) echo "Lon         " ;;
+      ptr) echo "PTR         " ;;
       is_cn) echo "CN Network  " ;;
       isp) echo "ISP         " ;;
       org) echo "Organization" ;;
@@ -244,6 +252,10 @@ field_label() {
       country) echo "国家    " ;;
       region) echo "省份    " ;;
       city) echo "城市    " ;;
+      timezone) echo "时区    " ;;
+      lat) echo "纬度    " ;;
+      lon) echo "经度    " ;;
+      ptr) echo "PTR     " ;;
       is_cn) echo "是否国内" ;;
       isp) echo "ISP     " ;;
       org) echo "组织    " ;;
@@ -258,7 +270,7 @@ field_label() {
 
 is_valid_field() {
   case "$1" in
-    input|domain|ip|country|region|city|is_cn|isp|org|as_text|asn|bgp_prefix|bgp_cc|error) return 0 ;;
+    input|domain|ip|country|region|city|timezone|lat|lon|ptr|is_cn|isp|org|as_text|asn|bgp_prefix|bgp_cc|error) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -431,19 +443,35 @@ cymru_result_for() {
   return 0
 }
 
-query_one_ip_json() {
+# ip-api fields requested on both the single GET and the batch POST.
+# "reverse" (PTR) is not part of the default field set and must be asked for.
+API_FIELDS="status,message,query,country,countryCode,regionName,city,isp,org,as,lat,lon,timezone,reverse"
+
+fetch_geo_single() {
+  # $1 = ip. Echoes the ip-api JSON object for one IP.
+  curl -fsS --connect-timeout "$TIMEOUT" --max-time "$TIMEOUT" --retry "$RETRIES" \
+    "http://ip-api.com/json/${1}?fields=${API_FIELDS}&lang=${API_LANG}"
+}
+
+fetch_geo_batch() {
+  # stdin: one IP per line. Echoes a JSON array of ip-api objects, in the
+  # same order as the input. One batch request counts as a single request
+  # against ip-api's rate limit, which is what keeps --all-ips safe.
+  local body
+  body="$(jq -R . | jq -s .)"
+  curl -fsS --connect-timeout "$TIMEOUT" --max-time "$TIMEOUT" --retry "$RETRIES" \
+    -X POST -H "Content-Type: application/json" -d "$body" \
+    "http://ip-api.com/batch?fields=${API_FIELDS}&lang=${API_LANG}"
+}
+
+build_result_obj() {
+  # $1..$3 = input/domain/ip, $4 = ip-api geo JSON, $5 = optional
+  # precomputed cymru "asn|prefix|cc". Emits the unified result object.
   local input="$1"
   local domain="$2"
   local ip="$3"
-  # Optional precomputed "asn|prefix|cc" from the bulk lookup (4th arg).
-  local pre_cymru="${4:-}"
-
-  local geo
-  geo="$(curl -fsS --connect-timeout "$TIMEOUT" --max-time "$TIMEOUT" --retry "$RETRIES" "http://ip-api.com/json/${ip}?lang=${API_LANG}")" || {
-    jq -cn --arg input "$input" --arg domain "$domain" --arg ip "$ip" --arg error "$ERR_API_UNREACHABLE" \
-      '{input:$input,domain:($domain|if .=="" then null else . end),ip:$ip,error:$error}'
-    return 0
-  }
+  local geo="$4"
+  local pre_cymru="${5:-}"
 
   local status
   status="$(echo "$geo" | jq -r '.status // empty')"
@@ -456,14 +484,19 @@ query_one_ip_json() {
     return 0
   fi
 
-  local country region city isp org as_raw country_code
+  local country region city isp org as_raw country_code timezone ptr
   country="$(echo "$geo" | jq -r '.country // "-"')"
   country_code="$(echo "$geo" | jq -r '.countryCode // ""')"
   region="$(echo "$geo" | jq -r '.regionName // "-"')"
   city="$(echo "$geo" | jq -r '.city // "-"')"
+  timezone="$(echo "$geo" | jq -r '.timezone // ""')"
+  ptr="$(echo "$geo" | jq -r '.reverse // ""')"
   isp="$(echo "$geo" | jq -r '.isp // "-"')"
   org="$(echo "$geo" | jq -r '.org // "-"')"
   as_raw="$(echo "$geo" | jq -r '.as // "-"')"
+  local lat_json lon_json
+  lat_json="$(echo "$geo" | jq -c '.lat // null')"
+  lon_json="$(echo "$geo" | jq -c '.lon // null')"
 
   local cymru_line asn prefix bgp_cc cn
   if [[ -n "$pre_cymru" ]]; then
@@ -499,6 +532,8 @@ query_one_ip_json() {
     --arg country_code "$country_code" \
     --arg region "$region" \
     --arg city "$city" \
+    --arg timezone "$timezone" \
+    --arg ptr "$ptr" \
     --arg isp "$isp" \
     --arg org "$org" \
     --arg as_raw "$as_raw" \
@@ -506,6 +541,8 @@ query_one_ip_json() {
     --arg prefix "$prefix" \
     --arg bgp_cc "$bgp_cc" \
     --argjson is_cn "$cn" \
+    --argjson lat "$lat_json" \
+    --argjson lon "$lon_json" \
     '{
       input:$input,
       domain:($domain|if .=="" then null else . end),
@@ -513,6 +550,10 @@ query_one_ip_json() {
       country:$country,
       region:$region,
       city:$city,
+      timezone:($timezone|if .=="" then null else . end),
+      lat:$lat,
+      lon:$lon,
+      ptr:($ptr|if .=="" then null else . end),
       is_cn:$is_cn,
       isp:$isp,
       org:$org,
@@ -523,11 +564,62 @@ query_one_ip_json() {
     }'
 }
 
-FIELD_ORDER="domain ip country region city is_cn isp org as_text asn bgp_prefix bgp_cc input"
+query_one_ip_json() {
+  # $1..$3 = input/domain/ip, $4 = optional precomputed cymru result.
+  local input="$1"
+  local domain="$2"
+  local ip="$3"
+  local pre_cymru="${4:-}"
+
+  local geo
+  geo="$(fetch_geo_single "$ip" 2>/dev/null)" || geo=""
+  if [[ -z "$geo" ]]; then
+    jq -cn --arg input "$input" --arg domain "$domain" --arg ip "$ip" --arg error "$ERR_API_UNREACHABLE" \
+      '{input:$input,domain:($domain|if .=="" then null else . end),ip:$ip,error:$error}'
+    return 0
+  fi
+  build_result_obj "$input" "$domain" "$ip" "$geo" "$pre_cymru"
+}
+
+query_many_ips_json() {
+  # $1/$2 = input/domain, remaining args = IPs. Uses one ip-api batch
+  # request when several IPs are given (gentle on the rate limit); falls
+  # back to per-IP single queries when the batch endpoint is unavailable.
+  local input="$1"
+  local domain="$2"
+  shift 2
+  local -a ips_list=("$@")
+  local n=${#ips_list[@]}
+
+  if [[ "$n" -eq 1 ]]; then
+    query_one_ip_json "$input" "$domain" "${ips_list[0]}" "$(cymru_result_for "${ips_list[0]}")"
+    return 0
+  fi
+
+  local batch_out
+  batch_out="$(fetch_geo_batch 2>/dev/null <<< "$(printf '%s\n' "${ips_list[@]}")")" || batch_out=""
+
+  if [[ -z "$batch_out" ]] || [[ "$(echo "$batch_out" | jq -c 'type')" != '"array"' ]]; then
+    local ip
+    for ip in "${ips_list[@]}"; do
+      query_one_ip_json "$input" "$domain" "$ip" "$(cymru_result_for "$ip")"
+    done
+    return 0
+  fi
+
+  local i ip geo
+  for (( i = 0; i < n; i++ )); do
+    ip="${ips_list[$i]}"
+    geo="$(echo "$batch_out" | jq -c ".[$i] // {status:\"fail\",message:\"$ERR_UNKNOWN\"}")"
+    build_result_obj "$input" "$domain" "$ip" "$geo" "$(cymru_result_for "$ip")"
+  done
+}
+
+FIELD_ORDER="domain ip country region city timezone lat lon ptr is_cn isp org as_text asn bgp_prefix bgp_cc input"
 
 # Fields eligible for cross-block deduplication (identical values in
 # consecutive blocks of the same target are not printed again).
-DEDUPE_KEYS="country region city is_cn isp org as_text asn bgp_prefix bgp_cc"
+DEDUPE_KEYS="country region city timezone is_cn isp org as_text asn bgp_prefix bgp_cc"
 
 result_signature() {
   # Grouping signature: concatenation of the geo/AS fields that would be
@@ -727,6 +819,44 @@ print_table_result() {
   fi
 }
 
+# ---- CSV output (--csv) ----
+
+csv_escape() {
+  local s="${1//\"/\"\"}"
+  printf '"%s"' "$s"
+}
+
+print_csv_header() {
+  # Header row uses raw field keys (locale-independent, machine-friendly).
+  local key out="" first=1
+  for key in $FIELD_ORDER; do
+    field_selected "$key" || continue
+    [[ "$first" -eq 1 ]] && first=0 || out+=","
+    out+="$key"
+  done
+  printf '%s\n' "$out"
+}
+
+print_csv_row() {
+  # $1 = result obj. One row per IP; --fields restricts the columns.
+  local obj="$1" key val out="" first=1
+  for key in $FIELD_ORDER; do
+    field_selected "$key" || continue
+    [[ "$first" -eq 1 ]] && first=0 || out+=","
+    val="$(echo "$obj" | jq -r --arg k "$key" '(.[$k] // "") | tostring')"
+    case "$key" in
+      is_cn)
+        if [[ "$val" == "true" ]]; then val="$TXT_YES"; else val="$TXT_NO"; fi
+        ;;
+      asn)
+        [[ -n "$val" ]] && val="AS$val"
+        ;;
+    esac
+    out+="$(csv_escape "$val")"
+  done
+  printf '%s\n' "$out"
+}
+
 stream_text_row() {
   # $1 = one filtered result obj. Prints one block immediately; rows with
   # the same signature as the previous block render as a single indented
@@ -819,7 +949,9 @@ print_self_text_result() {
 }
 
 OUTPUT_JSON=0
+OUTPUT_CSV=0
 ALL_IPS=0
+TABLE_OPT=0
 FAMILY="any"
 FORCE_V4=0
 FORCE_V6=0
@@ -891,6 +1023,14 @@ while [[ $# -gt 0 ]]; do
       ;;
     -a|--all-ips)
       ALL_IPS=1
+      shift
+      ;;
+    -T|--table)
+      TABLE_OPT=1
+      shift
+      ;;
+    -c|--csv)
+      OUTPUT_CSV=1
       shift
       ;;
     -4|--ipv4)
@@ -967,13 +1107,18 @@ esac
 
 # Colored output: enabled for interactive TTYs only; off when piped, in
 # JSON mode, or when NO_COLOR / --no-color is set.
+if [[ "$OUTPUT_JSON" -eq 1 && "$OUTPUT_CSV" -eq 1 ]]; then
+  echo "Error: --json and --csv cannot be used together" >&2
+  exit 1
+fi
+
 TABLE_MODE=0
-if [[ "$ALL_IPS" -eq 1 && "$OUTPUT_JSON" -eq 0 ]]; then
+if [[ ( "$ALL_IPS" -eq 1 || "$TABLE_OPT" -eq 1 ) && "$OUTPUT_JSON" -eq 0 && "$OUTPUT_CSV" -eq 0 ]]; then
   TABLE_MODE=1
 fi
 IP_CONT_PAD="          "
 C_RESET="" C_DIM="" C_BOLD="" C_CYAN="" C_GREEN="" C_YELLOW="" C_RED="" C_MAGENTA=""
-if [[ "$OUTPUT_JSON" -eq 0 && "$NO_COLOR_OPT" -eq 0 && -z "${NO_COLOR:-}" && -t 1 ]]; then
+if [[ "$OUTPUT_JSON" -eq 0 && "$OUTPUT_CSV" -eq 0 && "$NO_COLOR_OPT" -eq 0 && -z "${NO_COLOR:-}" && -t 1 ]]; then
   if [[ "$OUTPUT_LANG" == "en" ]]; then
     IP_CONT_PAD="              "
   fi
@@ -1002,6 +1147,15 @@ if [[ -n "$INPUT_FILE" ]]; then
   done < "$INPUT_FILE"
 fi
 
+if [[ -n "$INPUT_FILE" && ${#TARGETS[@]} -eq 0 ]]; then
+  if [[ "$OUTPUT_LANG" == "en" ]]; then
+    echo "Error: no targets found in file: $INPUT_FILE" >&2
+  else
+    echo "错误：目标文件为空：$INPUT_FILE" >&2
+  fi
+  exit 1
+fi
+
 if [[ ${#TARGETS[@]} -eq 0 ]]; then
   SELF_QUERY=1
 fi
@@ -1019,6 +1173,7 @@ fi
 declare -a JSON_ROWS=()
 printed=0
 last_target_printed=0
+CSV_HEADER_PRINTED=0
 failures=0
 
 if [[ "$SELF_QUERY" -eq 1 ]]; then
@@ -1115,35 +1270,32 @@ for target in "${TARGETS[@]}"; do
   # when the bulk result has no row for an IP.
   cymru_bulk_lookup "${ips[@]}"
 
-  if [[ "$TABLE_MODE" -eq 1 || "$OUTPUT_JSON" -eq 1 ]]; then
-    # Buffered modes: fire all ip-api queries concurrently and collect in
-    # input order (streaming mode below stays serial by design).
-    workdir="$(mktemp -d "${TMPDIR:-/tmp}/ipcn.XXXXXX")"
-    declare -a job_pids=()
-    idx=0
-    for ip in "${ips[@]}"; do
-      query_one_ip_json "$target" "$domain" "$ip" "$(cymru_result_for "$ip")" >"$workdir/$idx" 2>/dev/null &
-      job_pids+=("$!")
-      idx=$((idx + 1))
-    done
-    for p in "${job_pids[@]:-}"; do
-      [[ -n "$p" ]] && wait "$p" || true
-    done
-
-    idx=0
-    for ip in "${ips[@]}"; do
-      obj="$(cat "$workdir/$idx")"
+  if [[ "$TABLE_MODE" -eq 1 || "$OUTPUT_JSON" -eq 1 || "$OUTPUT_CSV" -eq 1 ]]; then
+    # Buffered modes: one ip-api batch request for the whole target (counts
+    # as a single request against the rate limit). Streaming mode below
+    # stays serial by design.
+    while IFS= read -r obj; do
+      [[ -z "$obj" ]] && continue
       has_error="$(echo "$obj" | jq -r 'has("error")')"
 
       if [[ "$OUTPUT_JSON" -eq 1 ]]; then
         # Keep error rows intact so --fields cannot strip the error reason.
         if [[ "$has_error" == "true" ]]; then
           JSON_ROWS+=("$obj")
+          failures=$((failures + 1))
         else
           JSON_ROWS+=("$(apply_fields_json "$obj")")
         fi
+      elif [[ "$OUTPUT_CSV" -eq 1 ]]; then
         if [[ "$has_error" == "true" ]]; then
+          printf '%s%s: %s%s\n' "$C_RED" "$target" "$(echo "$obj" | jq -r '.error')" "$C_RESET" >&2
           failures=$((failures + 1))
+        else
+          if [[ "$CSV_HEADER_PRINTED" -eq 0 ]]; then
+            print_csv_header
+            CSV_HEADER_PRINTED=1
+          fi
+          print_csv_row "$obj"
         fi
       else
         if [[ "$has_error" == "true" ]]; then
@@ -1154,9 +1306,7 @@ for target in "${TARGETS[@]}"; do
           TARGET_OBJS+=("$(apply_fields_json "$obj")")
         fi
       fi
-      idx=$((idx + 1))
-    done
-    rm -rf "$workdir"
+    done < <(query_many_ips_json "$target" "$domain" "${ips[@]}")
   else
     for ip in "${ips[@]}"; do
       obj="$(query_one_ip_json "$target" "$domain" "$ip" "$(cymru_result_for "$ip")")"
@@ -1192,7 +1342,11 @@ for target in "${TARGETS[@]}"; do
 done
 
 if [[ "$OUTPUT_JSON" -eq 1 ]]; then
-  printf '%s\n' "${JSON_ROWS[@]}" | jq -s '.'
+  if [[ ${#JSON_ROWS[@]} -gt 0 ]]; then
+    printf '%s\n' "${JSON_ROWS[@]}" | jq -s '.'
+  else
+    printf '[]\n'
+  fi
 fi
 
 if [[ "$failures" -gt 0 ]]; then

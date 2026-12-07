@@ -12,7 +12,9 @@ Related project: [homebrew-ipcn](https://github.com/yuxi1989/homebrew-ipcn)
 ./ipcn
 ./ipcn 8.8.8.8
 ./ipcn example.com
-./ipcn --all-ips example.com
+./ipcn --all-ips example.com          # table output for every A/AAAA record
+./ipcn --table --fields ip,asn 8.8.8.8 1.1.1.1
+./ipcn --csv --fields ip,country,asn example.com
 ./ipcn --ipv6 --json example.com
 ./ipcn --lang en --fields ip,country,asn 8.8.8.8
 ./ipcn --timeout 6 --retries 2 example.com
@@ -28,12 +30,23 @@ Related project: [homebrew-ipcn](https://github.com/yuxi1989/homebrew-ipcn)
 - `-t, --timeout <sec>`: request timeout seconds (default `10`)
 - `-r, --retries <n>`: retry count for API requests (default `1`)
 - `-F, --fields <list>`: comma-separated output fields, e.g. `ip,country,asn`
+  - available fields: `ip country region city timezone lat lon ptr is_cn isp org as_text asn bgp_prefix bgp_cc input domain`
 - `-j, --json`: output JSON array
+- `-c, --csv`: output CSV (UTF-8, header row, `--fields` respected; errors go to stderr)
 - `--no-color`: disable colored output (colors turn off automatically when piped)
-- `-f, --file <path>`: read query targets from file
-- `-a, --all-ips`: for domain, query all resolved A/AAAA records
-- `-4, --ipv4`: resolve/query IPv4 only
-- `-6, --ipv6`: resolve/query IPv6 only
+- `-f, --file <path>`: read query targets from file (empty file is an error)
+- `-a, --all-ips`: for domain, query all resolved A/AAAA records (table output)
+- `-T, --table`: force table output for any query
+
+## Shell completion
+
+The Homebrew formula installs completions automatically; restart your shell or
+resource your rc file after upgrading.
+
+Manual setup:
+
+- bash: `source completions/ipcn.bash` (or copy to `/opt/homebrew/etc/bash_completion.d/ipcn`)
+- zsh: copy `completions/_ipcn` into a directory in your `fpath` (e.g. `/opt/homebrew/share/zsh/site-functions/`)
 
 ## Requirements
 
@@ -89,6 +102,6 @@ Release guard:
 - `ipcn` relies on third-party network services (currently `ip-api.com` and Team Cymru whois).
 - Query results, availability, latency, and accuracy depend on those services and your network.
 - Third-party services may apply rate limits, blocks, or policy changes at any time.
-- `ip-api.com` free JSON endpoint is rate-limited (documented as 45 requests/minute per source IP); heavy overuse can trigger temporary blocks.
+- `ip-api.com` free JSON endpoint is rate-limited (documented as 45 requests/minute per source IP); heavy overuse can trigger temporary blocks. `ipcn` mitigates this by using the batch endpoint (one request per target, up to 100 IPs) for buffered queries (`-a`/`-T`/`--csv`/`--json`).
 - Team Cymru whois does not publish a fixed numeric limit, but abusive/high-volume usage may be null-routed or blocked.
 - Do not send sensitive data unless you accept the external service's terms and privacy practices.

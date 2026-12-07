@@ -1,0 +1,26 @@
+#compdef ipcn
+# zsh completion for ipcn (Homebrew installs it into fpath automatically)
+
+_ipcn() {
+  local -a opts
+  opts=(
+    '(-a --all-ips)'{-a,--all-ips}'[query all resolved A/AAAA records of a domain (table output)]'
+    '(-T --table)'{-T,--table}'[force table output for any query]'
+    '(-4 --ipv4)'{-4,--ipv4}'[resolve/query IPv4 only]'
+    '(-6 --ipv6)'{-6,--ipv6}'[resolve/query IPv6 only]'
+    '(-f --file)'{-f,--file}'[read targets from FILE]:file:_files'
+    '(-l --lang)'{-l,--lang}'[output language]:lang:(zh en)'
+    '(-F --fields)'{-F,--fields}'[show only listed fields]:fields:(ip country region city timezone lat lon ptr is_cn isp org as_text asn bgp_prefix bgp_cc input domain)'
+    '(-j --json)'{-j,--json}'[output as a JSON array]'
+    '(-c --csv)'{-c,--csv}'[output as CSV (UTF-8, header row)]'
+    '--no-color[disable colored output]'
+    '(-t --timeout)'{-t,--timeout}'[request timeout in seconds]:timeout:'
+    '(-r --retries)'{-r,--retries}'[retry count per API request]:retries:'
+    '(-v --version)'{-v,--version}'[show version]'
+    '(-h --help)'{-h,--help}'[show help]'
+    '*:IP or domain: '
+  )
+  _arguments -s -S $opts
+}
+
+_ipcn "$@"
