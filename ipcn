@@ -61,7 +61,7 @@ Usage:
   ipcn                       query local interface IPs and public IP
 
 Query:
-  -a, --all-ips              query all resolved A/AAAA records of a domain
+  -a, --all-ips              query all resolved A/AAAA records of a domain (table output)
   -4, --ipv4                 resolve/query IPv4 only
   -6, --ipv6                 resolve/query IPv6 only
   -f, --file FILE            read targets from FILE, one per line
@@ -542,6 +542,127 @@ ROW_PREV_OBJ=""
 ROW_PREV_SIG=""
 ROW_FIRST=1
 
+# ---- table mode (--all-ips) ----
+
+table_keys() {
+  # Table columns: subset selected via --fields if given, else a default set.
+  if [[ -n "$FIELDS_CANON" ]]; then
+    local k out=""
+    for k in $FIELD_ORDER; do
+      [[ "$k" == "domain" || "$k" == "input" ]] && continue
+      field_selected "$k" && out="$out$k "
+    done
+    echo "${out:-ip}"
+  else
+    echo "ip country region city is_cn isp asn bgp_prefix"
+  fi
+}
+
+table_str_width() {
+  # Approximate display width: CJK/wide chars count as 2 columns.
+  local s="$1" w=0 i ch cl
+  for (( i=0; i<${#s}; i++ )); do
+    ch="${s:i:1}"
+    cl=$(printf '%s' "$ch" | wc -c | tr -d ' ')
+    if [[ "$cl" -gt 1 ]]; then w=$((w + 2)); else w=$((w + 1)); fi
+  done
+  echo "$w"
+}
+
+table_cell_value() {
+  # $1 = key, $2 = obj. Echoes the raw cell text (no colors).
+  local key="$1" obj="$2" val
+  val="$(echo "$obj" | jq -r --arg k "$key" '.[$k] // empty')"
+  case "$key" in
+    is_cn)
+      if [[ "$val" == "true" ]]; then echo "$TXT_YES"; else echo "$TXT_NO"; fi
+      ;;
+    asn)
+      if [[ -n "$val" && "$val" != "null" ]]; then echo "AS$val"; else echo "-"; fi
+      ;;
+    *)
+      if [[ -z "$val" || "$val" == "null" ]]; then echo "-"; else echo "$val"; fi
+      ;;
+  esac
+}
+
+print_table_result() {
+  # $1 = array name of result objs, $2 = domain (may be empty), $3 = input.
+  # Renders a column-aligned table; colors apply only when set (TTY).
+  local -a objs=("${!1}")
+  local dom="$2" input="$3"
+  local rst="$C_RESET"
+  local -a cols=()
+  read -r -a cols <<< "$(table_keys)"
+
+  local n=${#objs[@]}
+  local idx i key label val w dw pad maxw
+  local -a header=() colw=()
+
+  # Column widths: header or longest value, plus trailing spacing.
+  for key in "${cols[@]}"; do
+    label="$(field_label "$key")"
+    header+=("$label")
+    maxw="$(table_str_width "$label")"
+    for (( i = 0; i < n; i++ )); do
+      val="$(table_cell_value "$key" "${objs[$i]}")"
+      w="$(table_str_width "$val")"
+      [[ "$w" -gt "$maxw" ]] && maxw=$w
+    done
+    colw+=($(( maxw + 2 )))
+  done
+
+  if [[ -n "$dom" ]] && field_selected "domain"; then
+    printf '%s%s:%s %s%s%s\n' "$C_DIM" "$(field_label domain)" "$rst" "$C_BOLD" "$dom" "$rst"
+  fi
+
+  # Header row (dim).
+  local line=""
+  for (( idx = 0; idx < ${#cols[@]}; idx++ )); do
+    dw="$(table_str_width "${header[$idx]}")"
+    pad=$(( ${colw[$idx]} - dw ))
+    line+="${header[$idx]}$(printf '%*s' "$pad" '')"
+  done
+  printf '%s%s%s\n' "$C_DIM" "$line" "$rst"
+
+  # Separator.
+  line=""
+  for w in "${colw[@]}"; do
+    line+="$(printf '%*s' "$w" '' | tr ' ' '-')"
+  done
+  printf '%s%s%s\n' "$C_DIM" "$line" "$rst"
+
+  # Data rows.
+  for (( i = 0; i < n; i++ )); do
+    line=""
+    for (( idx = 0; idx < ${#cols[@]}; idx++ )); do
+      key="${cols[$idx]}"
+      val="$(table_cell_value "$key" "${objs[$i]}")"
+      dw="$(table_str_width "$val")"
+      pad=$(( ${colw[$idx]} - dw ))
+      [[ "$pad" -lt 0 ]] && pad=0
+      case "$key" in
+        ip)                    line+="${C_CYAN}${val}${rst}" ;;
+        asn|bgp_prefix|bgp_cc) line+="${C_MAGENTA}${val}${rst}" ;;
+        is_cn)
+          if [[ "$val" == "$TXT_YES" ]]; then
+            line+="${C_GREEN}${val}${rst}"
+          else
+            line+="${C_YELLOW}${val}${rst}"
+          fi
+          ;;
+        *)                     line+="$val" ;;
+      esac
+      line+="$(printf '%*s' "$pad" '')"
+    done
+    printf '%s\n' "$line"
+  done
+
+  if field_selected "input"; then
+    printf '%s%s:%s %s\n' "$C_DIM" "$(field_label input)" "$rst" "$input"
+  fi
+}
+
 stream_text_row() {
   # $1 = one filtered result obj. Prints one block immediately; rows with
   # the same signature as the previous block render as a single indented
@@ -782,6 +903,10 @@ esac
 
 # Colored output: enabled for interactive TTYs only; off when piped, in
 # JSON mode, or when NO_COLOR / --no-color is set.
+TABLE_MODE=0
+if [[ "$ALL_IPS" -eq 1 && "$OUTPUT_JSON" -eq 0 ]]; then
+  TABLE_MODE=1
+fi
 IP_CONT_PAD="          "
 C_RESET="" C_DIM="" C_BOLD="" C_CYAN="" C_GREEN="" C_YELLOW="" C_RED="" C_MAGENTA=""
 if [[ "$OUTPUT_JSON" -eq 0 && "$NO_COLOR_OPT" -eq 0 && -z "${NO_COLOR:-}" && -t 1 ]]; then
@@ -829,6 +954,7 @@ fi
 
 declare -a JSON_ROWS=()
 printed=0
+last_target_printed=0
 failures=0
 
 if [[ "$SELF_QUERY" -eq 1 ]]; then
@@ -870,6 +996,7 @@ fi
 
 for target in "${TARGETS[@]}"; do
   declare -a ips=()
+  declare -a TARGET_OBJS=()
   domain=""
 
   # streaming state: reset per target
@@ -940,21 +1067,34 @@ for target in "${TARGETS[@]}"; do
         printf '%s%s: %s%s\n' "$C_RED" "$target" "$(echo "$obj" | jq -r '.error')" "$C_RESET" >&2
         failures=$((failures + 1))
       else
-        # Stream: print each result right after its query completes.
-        if [[ "$target_printed" -eq 0 && "$printed" -eq 1 ]]; then
-          echo
-        fi
         filtered="$(apply_fields_json "$obj")"
-        stream_text_row "$filtered"
-        ROW_LAST_OBJ="$filtered"
-        target_printed=1
+        if [[ "$TABLE_MODE" -eq 1 ]]; then
+          # Table mode buffers rows so column widths can be computed.
+          TARGET_OBJS+=("$filtered")
+        else
+          # Stream: print each result right after its query completes.
+          if [[ "$target_printed" -eq 0 && "$printed" -eq 1 ]]; then
+            echo
+          fi
+          stream_text_row "$filtered"
+          ROW_LAST_OBJ="$filtered"
+          target_printed=1
+        fi
         printed=1
       fi
     fi
   done
 
-  if [[ "$OUTPUT_JSON" -eq 0 && "$target_printed" -eq 1 ]]; then
+  if [[ "$OUTPUT_JSON" -eq 0 && "$TABLE_MODE" -eq 1 && ${#TARGET_OBJS[@]} -gt 0 ]]; then
+    # Blank line only between different targets.
+    if [[ "$last_target_printed" -eq 1 ]]; then
+      echo
+    fi
+    print_table_result TARGET_OBJS[@] "$domain" "$target"
+    last_target_printed=1
+  elif [[ "$OUTPUT_JSON" -eq 0 && "$TABLE_MODE" -eq 0 && "$target_printed" -eq 1 ]]; then
     print_field_value "input" "$ROW_LAST_OBJ"
+    last_target_printed=1
   fi
 done
 
