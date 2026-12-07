@@ -53,31 +53,41 @@ resolve_version() {
 VERSION="$(resolve_version)"
 
 usage() {
+  echo "ipcn ${VERSION} - query IP/domain geolocation, ASN and BGP details"
   cat <<'USAGE'
-Usage: ipcn [options] <IP-or-domain> [more targets...]
 
-Options:
-  -v, --version     Show version
-  -h, --help        Show help
-  --lang LANG       Output language: zh or en (default: auto)
-  --timeout SEC     Request timeout seconds (default: 10)
-  --retries N       Retry count for API requests (default: 1)
-  --fields LIST     Comma-separated output fields
-  --json            Output JSON array
-  -f, --file FILE   Read targets from file (one per line)
-  --all-ips         For domains, query all resolved A/AAAA records
-  --ipv4            Resolve/query IPv4 only
-  --ipv6            Resolve/query IPv6 only
+Usage:
+  ipcn [options] <IP-or-domain> [more targets...]
+  ipcn                       query local interface IPs and public IP
+
+Query:
+  --all-ips                  query all resolved A/AAAA records of a domain
+  --ipv4                     resolve/query IPv4 only
+  --ipv6                     resolve/query IPv6 only
+  -f, --file FILE            read targets from FILE, one per line
+
+Output:
+  --lang LANG                output language: zh or en (default: auto-detect)
+  --fields LIST              show only listed fields, e.g. ip,country,asn
+  --json                     output as a JSON array
+
+Network:
+  --timeout SEC              request timeout in seconds (default: 10)
+  --retries N                retry count per API request (default: 1)
+
+Info:
+  -v, --version              show version
+  -h, --help                 show this help
 
 Examples:
-  ipcn
-  ipcn 8.8.8.8
-  ipcn example.com
-  ipcn --all-ips example.com
-  ipcn --ipv6 --json example.com
+  ipcn                             local + public IP
+  ipcn 8.8.8.8 example.com         multiple targets
+  ipcn --all-ips example.com       every A/AAAA record
+  ipcn --ipv6 --json example.com   IPv6 only, JSON output
+  ipcn -f targets.txt              targets from a file
   ipcn --lang en --fields ip,country,asn 8.8.8.8
-  ipcn --timeout 6 --retries 2 example.com
-  ipcn -f targets.txt
+
+Data sources: ip-api.com (geolocation), Team Cymru (BGP/ASN)
 USAGE
 }
 
