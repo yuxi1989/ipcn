@@ -153,15 +153,23 @@ resolve_domain_ips() {
   local -a ips=()
   local line
 
+  # dig +short also prints CNAME chain entries (e.g. www.163.com.163jiasu.com.);
+  # keep only real IP literals and strip the trailing dot from absolute names.
   if [[ "$family" == "4" || "$family" == "any" ]]; then
     while IFS= read -r line; do
-      [[ -n "$line" ]] && ips+=("$line")
+      [[ -n "$line" ]] || continue
+      line="${line%.}"
+      is_ip "$line" || continue
+      ips+=("$line")
     done < <(dig +short A "$domain" || true)
   fi
 
   if [[ "$family" == "6" || "$family" == "any" ]]; then
     while IFS= read -r line; do
-      [[ -n "$line" ]] && ips+=("$line")
+      [[ -n "$line" ]] || continue
+      line="${line%.}"
+      is_ip "$line" || continue
+      ips+=("$line")
     done < <(dig +short AAAA "$domain" || true)
   fi
 
@@ -205,40 +213,43 @@ detect_lang() {
   esac
 }
 
+# Padded field labels. CJK characters occupy 2 display columns, so plain
+# %-Ns padding misaligns mixed-width labels; pad each label here by hand.
+# zh pad width = 8 columns, en pad width = 12 columns.
 field_label() {
   local key="$1"
   if [[ "$OUTPUT_LANG" == "en" ]]; then
     case "$key" in
-      input) echo "Input" ;;
-      domain) echo "Domain" ;;
-      ip) echo "IP" ;;
-      country) echo "Country" ;;
-      region) echo "Region" ;;
-      city) echo "City" ;;
-      is_cn) echo "CN Network" ;;
-      isp) echo "ISP" ;;
+      input) echo "Input       " ;;
+      domain) echo "Domain      " ;;
+      ip) echo "IP          " ;;
+      country) echo "Country     " ;;
+      region) echo "Region      " ;;
+      city) echo "City        " ;;
+      is_cn) echo "CN Network  " ;;
+      isp) echo "ISP         " ;;
       org) echo "Organization" ;;
-      as_text) echo "AS Text" ;;
-      asn) echo "ASN" ;;
-      bgp_prefix) echo "BGP Prefix" ;;
-      bgp_cc) echo "BGP CC" ;;
+      as_text) echo "AS Text     " ;;
+      asn) echo "ASN         " ;;
+      bgp_prefix) echo "BGP Prefix  " ;;
+      bgp_cc) echo "BGP CC      " ;;
       *) echo "$key" ;;
     esac
   else
     case "$key" in
-      input) echo "输入" ;;
-      domain) echo "域名" ;;
-      ip) echo "IP" ;;
-      country) echo "国家" ;;
-      region) echo "省份" ;;
-      city) echo "城市" ;;
+      input) echo "输入    " ;;
+      domain) echo "域名    " ;;
+      ip) echo "IP      " ;;
+      country) echo "国家    " ;;
+      region) echo "省份    " ;;
+      city) echo "城市    " ;;
       is_cn) echo "是否国内" ;;
-      isp) echo "ISP" ;;
-      org) echo "组织" ;;
+      isp) echo "ISP     " ;;
+      org) echo "组织    " ;;
       as_text) echo "AS(文本)" ;;
-      asn) echo "ASN" ;;
-      bgp_prefix) echo "BGP前缀" ;;
-      bgp_cc) echo "BGP国家" ;;
+      asn) echo "ASN     " ;;
+      bgp_prefix) echo "BGP前缀 " ;;
+      bgp_cc) echo "BGP国家 " ;;
       *) echo "$key" ;;
     esac
   fi
@@ -453,6 +464,10 @@ print_text_result() {
   local order="domain ip country region city is_cn isp org as_text asn bgp_prefix bgp_cc input"
 
   for key in $order; do
+    # Repeat rows for the same domain skip the domain/input header keys.
+    if [[ "${SKIP_HEADER_KEYS:-0}" -eq 1 && ( "$key" == "domain" || "$key" == "input" ) ]]; then
+      continue
+    fi
     field_selected "$key" || continue
     val="$(echo "$obj" | jq -r --arg k "$key" '.[$k] // empty')"
     [[ -z "$val" || "$val" == "null" ]] && continue
@@ -471,7 +486,7 @@ print_text_result() {
     fi
 
     label="$(field_label "$key")"
-    printf '%-10s: %s\n' "$label" "$val"
+    printf '%s: %s\n' "$label" "$val"
   done
 }
 
@@ -481,35 +496,38 @@ print_self_text_result() {
   local public_ip="$3"
   local public_obj="$4"
   local label_interface label_local_ip label_public_ip
+  local pad
 
   if [[ "$OUTPUT_LANG" == "en" ]]; then
-    label_interface="Interface"
-    label_local_ip="Local IP"
-    label_public_ip="Public IP"
+    label_interface="Interface   "
+    label_local_ip="Local IP    "
+    label_public_ip="Public IP   "
+    pad="            "
   else
     label_interface="本地接口"
-    label_local_ip="本地IP"
-    label_public_ip="公网IP"
+    label_local_ip="本地IP   "
+    label_public_ip="公网IP   "
+    pad="        "
   fi
 
   if [[ -n "$iface" ]]; then
-    printf '%-10s: %s\n' "$label_interface" "$iface"
+    printf '%s: %s\n' "$label_interface" "$iface"
   fi
 
   if [[ ${#local_ips[@]} -gt 0 ]]; then
     local idx=0
     for ip in "${local_ips[@]}"; do
       if [[ "$idx" -eq 0 ]]; then
-        printf '%-10s: %s\n' "$label_local_ip" "$ip"
+        printf '%s: %s\n' "$label_local_ip" "$ip"
       else
-        printf '%-10s: %s\n' "" "$ip"
+        printf '%s  %s\n' "$pad" "$ip"
       fi
       idx=$((idx + 1))
     done
   fi
 
   if [[ -n "$public_ip" ]]; then
-    printf '%-10s: %s\n' "$label_public_ip" "$public_ip"
+    printf '%s: %s\n' "$label_public_ip" "$public_ip"
   fi
 
   if [[ -n "$public_obj" && "$(echo "$public_obj" | jq -r 'has("error")')" != "true" ]]; then
@@ -727,6 +745,7 @@ fi
 for target in "${TARGETS[@]}"; do
   declare -a ips=()
   domain=""
+  target_printed=0
 
   if is_ip "$target"; then
     # Respect family selector for direct IP input.
@@ -786,11 +805,14 @@ for target in "${TARGETS[@]}"; do
       if [[ "$has_error" == "true" ]]; then
         echo "$(echo "$obj" | jq -r '.error')" >&2
       else
-        if [[ "$printed" -eq 1 ]]; then
+        # Blank line only between different targets; rows of the same
+        # domain stay grouped and skip repeated domain/input labels.
+        if [[ "$target_printed" -eq 0 && "$printed" -eq 1 ]]; then
           echo
         fi
-        print_text_result "$out_obj"
+        SKIP_HEADER_KEYS="$target_printed" print_text_result "$out_obj"
         printed=1
+        target_printed=1
       fi
     fi
 
