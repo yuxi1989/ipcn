@@ -38,16 +38,6 @@ Related project: [homebrew-ipcn](https://github.com/yuxi1989/homebrew-ipcn)
 - `-a, --all-ips`: for domain, query all resolved A/AAAA records (table output)
 - `-T, --table`: force table output for any query
 
-## Shell completion
-
-The Homebrew formula installs completions automatically; restart your shell or
-resource your rc file after upgrading.
-
-Manual setup:
-
-- bash: `source completions/ipcn.bash` (or copy to `/opt/homebrew/etc/bash_completion.d/ipcn`)
-- zsh: copy `completions/_ipcn` into a directory in your `fpath` (e.g. `/opt/homebrew/share/zsh/site-functions/`)
-
 ## Requirements
 
 - curl
