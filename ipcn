@@ -61,19 +61,19 @@ Usage:
   ipcn                       query local interface IPs and public IP
 
 Query:
-  --all-ips                  query all resolved A/AAAA records of a domain
-  --ipv4                     resolve/query IPv4 only
-  --ipv6                     resolve/query IPv6 only
+  -a, --all-ips              query all resolved A/AAAA records of a domain
+  -4, --ipv4                 resolve/query IPv4 only
+  -6, --ipv6                 resolve/query IPv6 only
   -f, --file FILE            read targets from FILE, one per line
 
 Output:
-  --lang LANG                output language: zh or en (default: auto-detect)
-  --fields LIST              show only listed fields, e.g. ip,country,asn
-  --json                     output as a JSON array
+  -l, --lang LANG            output language: zh or en (default: auto-detect)
+  -F, --fields LIST          show only listed fields, e.g. ip,country,asn
+  -j, --json                 output as a JSON array
 
 Network:
-  --timeout SEC              request timeout in seconds (default: 10)
-  --retries N                retry count per API request (default: 1)
+  -t, --timeout SEC          request timeout in seconds (default: 10)
+  -r, --retries N            retry count per API request (default: 1)
 
 Info:
   -v, --version              show version
@@ -522,7 +522,7 @@ while [[ $# -gt 0 ]]; do
       usage
       exit 0
       ;;
-    --lang)
+    -l|--lang)
       if [[ $# -lt 2 ]]; then
         echo "Error: --lang requires a value (zh|en)" >&2
         exit 1
@@ -530,7 +530,7 @@ while [[ $# -gt 0 ]]; do
       OUTPUT_LANG="$2"
       shift 2
       ;;
-    --timeout)
+    -t|--timeout)
       if [[ $# -lt 2 || ! "$2" =~ ^[0-9]+$ || "$2" -lt 1 ]]; then
         echo "Error: --timeout requires a positive integer" >&2
         exit 1
@@ -538,7 +538,7 @@ while [[ $# -gt 0 ]]; do
       TIMEOUT="$2"
       shift 2
       ;;
-    --retries)
+    -r|--retries)
       if [[ $# -lt 2 || ! "$2" =~ ^[0-9]+$ ]]; then
         echo "Error: --retries requires a non-negative integer" >&2
         exit 1
@@ -546,7 +546,7 @@ while [[ $# -gt 0 ]]; do
       RETRIES="$2"
       shift 2
       ;;
-    --fields)
+    -F|--fields)
       if [[ $# -lt 2 ]]; then
         echo "Error: --fields requires a comma-separated list" >&2
         exit 1
@@ -554,15 +554,15 @@ while [[ $# -gt 0 ]]; do
       FIELDS_RAW="$2"
       shift 2
       ;;
-    --json)
+    -j|--json)
       OUTPUT_JSON=1
       shift
       ;;
-    --all-ips)
+    -a|--all-ips)
       ALL_IPS=1
       shift
       ;;
-    --ipv4)
+    -4|--ipv4)
       if [[ "$FORCE_V6" -eq 1 ]]; then
         echo "Error: --ipv4 and --ipv6 cannot be used together" >&2
         exit 1
@@ -571,7 +571,7 @@ while [[ $# -gt 0 ]]; do
       FORCE_V4=1
       shift
       ;;
-    --ipv6)
+    -6|--ipv6)
       if [[ "$FORCE_V4" -eq 1 ]]; then
         echo "Error: --ipv4 and --ipv6 cannot be used together" >&2
         exit 1
