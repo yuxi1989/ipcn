@@ -369,6 +369,12 @@ query_one_ip_json() {
   prefix="$(echo "$cymru_line" | awk -F'|' '{gsub(/^ +| +$/, "", $3); print $3}')"
   bgp_cc="$(echo "$cymru_line" | awk -F'|' '{gsub(/^ +| +$/, "", $4); print $4}')"
 
+  # cymru returns error/placeholder strings for IPs without a BGP match
+  # (e.g. "ASerror:noASNorIPmatchonline1." or "NA"); only keep valid values.
+  [[ "$asn" =~ ^[0-9]+$ ]] || asn=""
+  [[ "$prefix" =~ ^[0-9a-fA-F:.]+/[0-9]+$ ]] || prefix=""
+  [[ "$bgp_cc" =~ ^[A-Z]{2}$ ]] || bgp_cc=""
+
   cn="false"
   if [[ "$country" == "中国" || "$bgp_cc" == "CN" ]]; then
     cn="true"
